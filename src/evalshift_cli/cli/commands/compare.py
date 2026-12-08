@@ -42,6 +42,7 @@ from evalshift_cli.cli.commands._suites import (
     AmbiguousSuiteError,
     UnknownSuiteNameError,
     derive_suite_slug,
+    missing_models_message,
     resolve_suite_path,
     selected_suite_name,
 )
@@ -368,9 +369,7 @@ def _warn_if_legacy_name(ctx: typer.Context) -> None:
     )
 
 
-def _freshness_lines(
-    cfg: EvalShiftConfig, suite_name: str | None, suite_path: Path, source_model: str | None
-) -> list[str]:
+def _freshness_lines(cfg: EvalShiftConfig, suite_name: str | None, suite_path: Path) -> list[str]:
     """``⚠`` lines for a stale captured suite (spec §7).
 
     compare drops doctor's ``warn`` rows, so it asks for the findings itself. Only for a named
@@ -383,8 +382,9 @@ def _freshness_lines(
             :func:`~evalshift_cli.cli.commands._suites.selected_suite_name`), or ``None`` for
             a suite given by path.
         suite_path: The resolved ``golden.jsonl``; its case files sit beside it.
-        source_model: ``defaults.source_model``, which cases should be recorded on; ``None``
-            turns the model findings off.
+
+    Cases are measured against the suite's configured source model
+    (``suites.<name>.source_model``, else ``defaults.source_model``) -- never ``--from``.
 
     Returns:
         One Rich-markup line per finding; empty when there is nothing to say.
@@ -395,12 +395,14 @@ def _freshness_lines(
     entry = cfg.suites.get(suite_name)
     if entry is None or entry.source != "captured":
         return []
+    models = cfg.models_for(suite_name)
     fresh = suite_freshness(
         suite_name,
         suite_path.parent,
         max_age=captures.max_age,
         max_cases=captures.max_cases,
-        source_model=source_model,
+        source_model=models.source,
+        source_model_key=models.source_key,
         now=datetime.now(UTC),
     )
     if fresh is None:
@@ -415,7 +417,10 @@ def compare_command(
         typer.Option(
             "--from",
             "-f",
-            help="Source model id or alias. Overrides config defaults.source_model.",
+            help=(
+                "Source model id or alias. Overrides the suite's "
+                "source_model and defaults.source_model."
+            ),
         ),
     ] = None,
     target: Annotated[
@@ -423,7 +428,10 @@ def compare_command(
         typer.Option(
             "--to",
             "-t",
-            help="Target model id or alias. Overrides config defaults.target_model.",
+            help=(
+                "Target model id or alias. Overrides the suite's "
+                "target_model and defaults.target_model."
+            ),
         ),
     ] = None,
     config_path: Annotated[
@@ -539,14 +547,17 @@ def compare_command(
         console.print(exc.format_rich())
         raise typer.Exit(code=1) from exc
 
-    source_model = source or cfg.defaults.source_model
-    target_model = target or cfg.defaults.target_model
+    # The pair of the suite this run was *named* with (``--suite-name``): the
+    # same name ``evaluators_for`` and the orchestrator get below, so pair,
+    # evaluators and the recorded suite name always describe one suite.
+    models = cfg.models_for(suite_name)
+    source_model = source or models.source
+    target_model = target or models.target
     if not source_model or not target_model:
-        console.print(
-            "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
-            "[bold]--to[/bold] or set [bold]defaults.source_model[/bold] / "
-            "[bold]defaults.target_model[/bold] in evalshift.yaml.",
-        )
+        # Only a suite that exists is somewhere to set the keys; a mistyped name
+        # gets the defaults-only wording rather than advice to write under the typo.
+        wired = suite_name if suite_name in cfg.suites else None
+        console.print(missing_models_message(wired))
         raise typer.Exit(code=1)
 
     # Before ``suite_path`` is rebound to the resolved file: the explicit --suite decides it.
@@ -567,9 +578,9 @@ def compare_command(
     except SuiteError as exc:
         console.print(exc.format_rich())
         raise typer.Exit(code=1) from exc
-    # Staleness is measured against defaults.source_model (spec §3), as doctor and sync do;
-    # --from only picks what this run calls.
-    freshness = _freshness_lines(cfg, selected_suite, suite_path, cfg.defaults.source_model)
+    # Staleness is measured against the suite's configured source model (spec §3), as
+    # doctor and sync do; --from only picks what this run calls.
+    freshness = _freshness_lines(cfg, selected_suite, suite_path)
 
     run_slug = derive_suite_slug(suite_name=suite_name, suite_path=suite_path)
 

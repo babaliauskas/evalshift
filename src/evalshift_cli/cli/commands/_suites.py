@@ -22,6 +22,7 @@ from typing import Any, Final
 
 import yaml
 from rich.console import Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -423,6 +424,31 @@ class AmbiguousSuiteError(ValueError):
         )
 
 
+def missing_models_message(suite_name: str | None) -> str:
+    """The ``run`` / ``compare`` error for a run with no source or target model.
+
+    Args:
+        suite_name: The wired suite the run was named with — a
+            ``--suite-name`` that has a ``suites:`` entry — or ``None``. Such
+            a suite can carry its own pair, so its keys are named too.
+
+    Returns:
+        One Rich-markup line.
+    """
+    if suite_name is None:
+        return (
+            "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
+            "[bold]--to[/bold] or set [bold]defaults.source_model[/bold] / "
+            "[bold]defaults.target_model[/bold] in evalshift.yaml."
+        )
+    return (
+        "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
+        "[bold]--to[/bold], or set [bold]source_model[/bold] / [bold]target_model[/bold] "
+        f"under [bold]suites.{escape(suite_name)}[/bold] or [bold]defaults[/bold] "
+        "in evalshift.yaml."
+    )
+
+
 def selected_suite_name(
     *,
     suite_path: Path | None,
@@ -556,6 +582,7 @@ __all__ = [
     "derive_suite_slug",
     "format_invocation",
     "inject_suites_block",
+    "missing_models_message",
     "parse_suites_region",
     "render_suites_region",
     "render_suites_yaml",
