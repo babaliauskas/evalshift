@@ -21,6 +21,7 @@ from evalshift_cli.cli.commands._suites import (
     AmbiguousSuiteError,
     UnknownSuiteNameError,
     derive_suite_slug,
+    missing_models_message,
     resolve_suite_path,
 )
 from evalshift_cli.cli.commands.doctor import CONFIG_FILENAME
@@ -53,7 +54,10 @@ def run(
         typer.Option(
             "--from",
             "-f",
-            help="Source model id or alias. Overrides config defaults.source_model.",
+            help=(
+                "Source model id or alias. Overrides the suite's "
+                "source_model and defaults.source_model."
+            ),
         ),
     ] = None,
     target: Annotated[
@@ -61,7 +65,10 @@ def run(
         typer.Option(
             "--to",
             "-t",
-            help="Target model id or alias. Overrides config defaults.target_model.",
+            help=(
+                "Target model id or alias. Overrides the suite's "
+                "target_model and defaults.target_model."
+            ),
         ),
     ] = None,
     config_path: Annotated[
@@ -132,14 +139,17 @@ def run(
         console.print(exc.format_rich())
         raise typer.Exit(code=1) from exc
 
-    source_model = source or cfg.defaults.source_model
-    target_model = target or cfg.defaults.target_model
+    # The pair of the suite this run was *named* with (``--suite-name``): the
+    # same name ``evaluators_for`` and the orchestrator get below, so pair,
+    # evaluators and the recorded suite name always describe one suite.
+    models = cfg.models_for(suite_name)
+    source_model = source or models.source
+    target_model = target or models.target
     if not source_model or not target_model:
-        console.print(
-            "[red]✗[/red] missing model selection: pass [bold]--from[/bold] / "
-            "[bold]--to[/bold] or set [bold]defaults.source_model[/bold] / "
-            "[bold]defaults.target_model[/bold] in evalshift.yaml.",
-        )
+        # Only a suite that exists is somewhere to set the keys; a mistyped name
+        # gets the defaults-only wording rather than advice to write under the typo.
+        wired = suite_name if suite_name in cfg.suites else None
+        console.print(missing_models_message(wired))
         raise typer.Exit(code=1)
 
     try:

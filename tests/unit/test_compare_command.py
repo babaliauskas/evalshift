@@ -12,6 +12,7 @@ Two flavours:
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -299,29 +300,54 @@ def _captured_cases(tmp_path: Path, suite: str, n: int, *, model: str = "") -> P
 
 
 class TestFreshnessLines:
-    def _cfg(self, captures: dict[str, object]) -> EvalShiftConfig:
+    def _cfg(
+        self, captures: dict[str, object], *, suite_model: str | None = None
+    ) -> EvalShiftConfig:
+        entry: dict[str, object] = {
+            "source": "captured",
+            "path": ".evalshift/suites/greet/golden.jsonl",
+        }
+        if suite_model is not None:
+            entry["source_model"] = suite_model
         return EvalShiftConfig(
             prompts=[
                 {"id": "p", "detection": "manual", "content": "{name}", "variables": ["name"]}
             ],
+            defaults={"source_model": "gemini-2.5-flash"},
             captures=captures,
-            suites={
-                "greet": {"source": "captured", "path": ".evalshift/suites/greet/golden.jsonl"}
-            },
+            suites={"greet": entry},
         )
 
     def test_an_over_cap_suite_gets_a_line(self, tmp_path: Path) -> None:
         golden = _captured_cases(tmp_path, "greet", 3)
-        [line] = _freshness_lines(self._cfg({"max_cases": 2}), "greet", golden, "gemini-2.5-flash")
+        [line] = _freshness_lines(self._cfg({"max_cases": 2}), "greet", golden)
         assert "greet: 3 cases, over captures.max_cases 2" in line
 
     def test_no_lines_without_limits(self, tmp_path: Path) -> None:
         golden = _captured_cases(tmp_path, "greet", 3)
-        assert _freshness_lines(self._cfg({}), "greet", golden, "gemini-2.5-flash") == []
+        assert _freshness_lines(self._cfg({}), "greet", golden) == []
 
     def test_no_lines_for_a_suite_given_by_path(self, tmp_path: Path) -> None:
         golden = _captured_cases(tmp_path, "greet", 3)
-        assert _freshness_lines(self._cfg({"max_cases": 2}), None, golden, "gemini-2.5-flash") == []
+        assert _freshness_lines(self._cfg({"max_cases": 2}), None, golden) == []
+
+    def test_a_suite_is_measured_against_its_own_source_model(self, tmp_path: Path) -> None:
+        golden = _captured_cases(tmp_path, "greet", 2, model="gemini-2.5-pro")
+        cfg = self._cfg({"max_cases": 5}, suite_model="gemini-2.5-pro")
+        assert _freshness_lines(cfg, "greet", golden) == []
+
+    def test_an_inherited_source_model_suggests_the_suite_key(self, tmp_path: Path) -> None:
+        golden = _captured_cases(tmp_path, "greet", 2, model="gemini-2.5-pro")
+        [line] = _freshness_lines(self._cfg({"max_cases": 5}), "greet", golden)
+        assert "greet: no case recorded on gemini-2.5-flash" in line
+        assert "or set suites.greet.source_model if this suite runs on a different model" in line
+
+    def test_a_suite_off_its_own_model_names_the_suite_key(self, tmp_path: Path) -> None:
+        golden = _captured_cases(tmp_path, "greet", 2, model="gemini-2.5-flash")
+        cfg = self._cfg({"max_cases": 5}, suite_model="gemini-2.5-pro")
+        [line] = _freshness_lines(cfg, "greet", golden)
+        assert "greet: no case recorded on gemini-2.5-pro" in line
+        assert "check suites.greet.source_model, or record new captures" in line
 
 
 class TestEndToEnd:
@@ -912,6 +938,145 @@ class TestEvaluatorKeyPreflight:
 
         assert result.exit_code == 0, result.output
         assert "evaluator keys" not in result.output
+
+
+class TestPerSuiteModels:
+    """``compare --suite-name`` runs a suite on its own pair; ``--from`` / ``--to`` still win."""
+
+    @staticmethod
+    def _project(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, default_target: bool = True
+    ) -> None:
+        """Two wired suites over one file: ``swapped`` reverses the defaults pair, ``plain`` sets none."""
+        _scaffold(tmp_path)
+        config_path = tmp_path / "evalshift.yaml"
+        text = config_path.read_text(encoding="utf-8").rstrip()
+        if not default_target:
+            text = text.replace("          target_model: gemini-2.5-pro\n", "")
+        config_path.write_text(
+            text
+            + "\n"
+            + "        suites:\n"
+            + "          swapped:\n            source: jsonl\n            path: golden.jsonl\n"
+            + "            source_model: gemini-2.5-pro\n"
+            + "            target_model: gemini-2.5-flash\n"
+            + "          plain:\n            source: jsonl\n            path: golden.jsonl\n",
+            encoding="utf-8",
+        )
+        _patch_client(monkeypatch)
+        monkeypatch.chdir(tmp_path)
+
+    @staticmethod
+    def _pair(tmp_path: Path) -> tuple[str, str]:
+        """The run's recorded pair, as bare ids (``state.json`` holds canonical ones)."""
+        [state_path] = (tmp_path / ".evalshift" / "runs").glob("*/state.json")
+        models = json.loads(state_path.read_text(encoding="utf-8"))["models"]
+        return models["source"].rsplit("/", 1)[-1], models["target"].rsplit("/", 1)[-1]
+
+    def test_a_named_suite_runs_on_its_own_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+
+        result = runner.invoke(app, ["compare", "--suite-name", "swapped", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert self._pair(tmp_path) == ("gemini-2.5-pro", "gemini-2.5-flash")
+
+    def test_a_named_suite_without_a_pair_runs_on_the_defaults(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+
+        result = runner.invoke(app, ["compare", "--suite-name", "plain", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert self._pair(tmp_path) == ("gemini-2.5-flash", "gemini-2.5-pro")
+
+    def test_from_and_to_beat_the_suite_pair(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch)
+
+        result = runner.invoke(
+            app,
+            [
+                "compare",
+                "--suite-name",
+                "swapped",
+                "--from",
+                "gemini-2.5-flash",
+                "--to",
+                "gemini-2.5-pro",
+                "--yes",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert self._pair(tmp_path) == ("gemini-2.5-flash", "gemini-2.5-pro")
+
+    def test_a_suite_can_supply_the_half_the_defaults_lack(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch, default_target=False)
+
+        result = runner.invoke(app, ["compare", "--suite-name", "swapped", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert self._pair(tmp_path) == ("gemini-2.5-pro", "gemini-2.5-flash")
+
+    def test_a_named_suite_with_no_model_anywhere_names_the_suite_keys(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch, default_target=False)
+
+        result = runner.invoke(app, ["compare", "--suite-name", "plain", "--yes"])
+
+        assert result.exit_code == 1
+        flat = " ".join(result.output.split())
+        assert "missing model selection" in flat
+        assert "under suites.plain or defaults" in flat
+
+    def test_an_unknown_suite_name_is_not_offered_as_a_place_to_set_models(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._project(tmp_path, monkeypatch, default_target=False)
+
+        result = runner.invoke(app, ["compare", "--suite-name", "tpyo", "--yes"])
+
+        assert result.exit_code == 1
+        flat = " ".join(result.output.split())
+        assert "suites.tpyo" not in flat
+        assert "set defaults.source_model / defaults.target_model" in flat
+
+    def test_a_bare_compare_still_resolves_like_no_suite_was_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """ES-94, as pinned for ``run``: the auto-selected suite is not treated as named.
+
+        Pair, evaluators and recorded name must agree, so until that ticket
+        lands a bare compare on a one-suite project runs the ``defaults`` pair.
+        """
+        _scaffold(tmp_path)
+        config_path = tmp_path / "evalshift.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8").rstrip()
+            + "\n"
+            + "        suites:\n"
+            + "          swapped:\n            source: jsonl\n            path: golden.jsonl\n"
+            + "            source_model: gemini-2.5-pro\n"
+            + "            target_model: gemini-2.5-flash\n",
+            encoding="utf-8",
+        )
+        _patch_client(monkeypatch)
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["compare", "--yes"])
+
+        assert result.exit_code == 0, result.output
+        assert self._pair(tmp_path) == ("gemini-2.5-flash", "gemini-2.5-pro")
+        [state_path] = (tmp_path / ".evalshift" / "runs").glob("*/state.json")
+        assert json.loads(state_path.read_text(encoding="utf-8"))["suite_name"] is None
 
 
 class TestFamilySummarySkipped:

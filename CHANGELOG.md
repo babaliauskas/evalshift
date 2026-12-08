@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A suite can name its own source and target model.** One project often has
+  agents on different models — a router on a small one, a support agent on a
+  large one — and one `defaults` pair could describe only one of them: the
+  other suite was compared on the wrong baseline, and with a capture limit set
+  its traffic counted as recorded "on another model". A `suites.<name>` entry
+  now takes `source_model` and `target_model`. Each inherits from `defaults` on
+  its own when left out, so existing configs resolve exactly as before. A run
+  picks its pair as `--from` / `--to`, then the suite's key, then `defaults`.
+  `capture sync` measures each suite's captures and cases against that suite's
+  source model, and keeps both keys when it regenerates a managed entry (it
+  never writes either one). `doctor` and `compare` freshness findings, and the
+  `doctor` / `validate` judge-family check, read each suite's own pair; a judge
+  overlap with a suite's own model is prefixed `suite <name>: ` (`suites <a>,
+  <b>: ` when several share it). The
+  suite's pair applies when the suite is selected with `--suite-name`, as the
+  GitHub Action does: a run given a raw `--suite <path>`, or a bare run that
+  picks the one wired suite up automatically, uses the `defaults` pair. No
+  action input is needed. Older CLIs reject the two keys, so update a CI
+  `evalshift-version:` pin first. See
+  [Per-suite models](docs/configuration.md#per-suite-models).
+
+### Changed
+
+- **The model warnings name the key to edit.** The `capture sync` guardrail
+  line now ends `— check defaults.source_model, or set
+  suites.<suite>.source_model if this suite runs on a different model`, or `— check
+  suites.<suite>.source_model` for a suite that sets its own; the `doctor` /
+  `compare` finding `no case recorded on <model>` gained the same two endings.
+  With `--suite-name` given, the "missing model selection" error of `run` and
+  `compare` also names `suites.<name>`.
+- **`eval_config_hash` covers the pair configured for the run's suite.** The
+  hosted bundle's hashed config snapshot carries the suite's own
+  `source_model` / `target_model` in place of the `defaults` ones when the
+  suite sets them. A suite without model keys hashes exactly as before, so no
+  hosted baseline moves. Setting a key that differs from `defaults` starts a
+  new baseline lineage for that suite, as editing `defaults` always has.
+- **Upgrading moves the resume `config_hash`** for a config with a `suites:`
+  entry: the two new keys are part of each entry's canonical dump, set or
+  not. A run left in progress by an older CLI cannot be `--resume`d after
+  upgrading (it fails with the usual config-hash mismatch). Start a fresh
+  run; cached responses are reused.
+
 ## [1.7.0] - 2026-11-17
 
 ### Added

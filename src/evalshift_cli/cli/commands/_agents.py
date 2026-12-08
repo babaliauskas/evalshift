@@ -138,6 +138,9 @@ to `evalshift compare` — you do **not** need to write case inputs, edit the
   edits. If a case input looks empty, that is expected: `capture sync` fills it.
 - **Let commands own `evalshift.yaml`'s `suites:` block** — `capture sync`
   writes it. Editing evaluators / policy / prompts by hand is fine and expected.
+  The exception inside that block: a suite whose agent runs on a different model
+  than `defaults` gets `source_model:` / `target_model:` on its own entry, written
+  by hand — `capture sync` keeps both.
 - Run `evalshift <command> --help` before guessing flags.
 
 ## Commands
