@@ -149,7 +149,8 @@ evalshift capture sync
 
 `capture sync` promotes a capped sample of recent captures — at most
 `captures.max_cases` per suite, recorded within `captures.max_age` on
-`defaults.source_model` — into `.evalshift/suites/<suite>/golden.jsonl`
+the suite's source model (`defaults.source_model`, unless the suite sets
+its own) — into `.evalshift/suites/<suite>/golden.jsonl`
 and injects the matching `suites:` block into `evalshift.yaml`. Later syncs
 replace stale cases as fresh captures arrive; see
 [Bounded suites](configuration.md#bounded-suites). See
@@ -204,6 +205,21 @@ for s in support_agent billing_agent; do
   evalshift compare --suite-name "$s" --yes --push
 done
 ```
+
+Every suite runs the `defaults` pair unless it names its own. When two
+agents run on different models, give each suite its pair in `evalshift.yaml`
+and the same loop compares each on its own models:
+
+```yaml
+suites:
+  billing_agent:
+    source: captured
+    path: .evalshift/suites/billing_agent/golden.jsonl
+    source_model: gpt-5.4-mini     # what this agent runs on today
+    target_model: gpt-5.6-luna     # what it is migrating to
+```
+
+See [Per-suite models](configuration.md#per-suite-models).
 
 ## 8. Optional: import agent traces
 
